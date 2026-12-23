@@ -568,44 +568,13 @@ $(document).ready(function() {
     $(document).on('mouseup', function() { dragging = false; });
 });
 
-// Conversión FLV → MP4 y reproducción
-function iniciarConversionFlv(videoEl, errEl, adjuntoId) {
-    var urlConvertir = '{{ route("adjuntos.flv_convertir", "") }}/' + adjuntoId;
-    var urlEstado    = '{{ route("adjuntos.flv_estado", "") }}/' + adjuntoId;
-    var urlPlay      = '{{ route("adjuntos.flv_play", "") }}/' + adjuntoId;
+@include('adjuntos.partials.video-convertido-js')
 
-    errEl.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i> Códec antiguo detectado. Convirtiendo video, espere...';
-    errEl.style.display = 'block';
-
-    $.ajax({
-        url: urlConvertir, type: 'POST',
-        headers: { 'X-CSRF-TOKEN': '{{ csrf_token() }}' },
-        success: function(resp) {
-            if (resp.status === 'ready') {
-                reproducirMp4Convertido(videoEl, errEl, urlPlay);
-            } else {
-                pollEstadoFlv(videoEl, errEl, urlEstado, urlPlay);
-            }
-        },
-        error: function(xhr) { errEl.textContent = 'Error al iniciar la conversión del video. (HTTP ' + xhr.status + ': ' + xhr.responseText.substring(0, 200) + ')'; }
-    });
-}
-
-function pollEstadoFlv(videoEl, errEl, urlEstado, urlPlay) {
-    var intentos = 0, maxIntentos = 120;
-    var timer = setInterval(function() {
-        if (++intentos > maxIntentos) { clearInterval(timer); errEl.textContent = 'La conversión tardó demasiado. Intente más tarde.'; return; }
-        $.get(urlEstado, function(resp) { if (resp.status === 'ready') { clearInterval(timer); reproducirMp4Convertido(videoEl, errEl, urlPlay); } });
-    }, 5000);
-}
-
-function reproducirMp4Convertido(videoEl, errEl, urlPlay) {
-    errEl.style.display = 'none';
-    videoEl.src = urlPlay;
-    videoEl.type = 'video/mp4';
-    videoEl.load();
-    videoEl.play().catch(function() {});
-}
+// Videos que el navegador no puede mostrar (p. ej. HEVC): usar copia convertida
+document.querySelectorAll('video[id^="media-"]:not([data-flv-src])').forEach(function(videoEl) {
+    var adjuntoId = videoEl.id.replace('media-', '');
+    vigilarVideoNoReproducible(videoEl, document.getElementById('flv-error-' + adjuntoId), adjuntoId);
+});
 
 // Inicializar flv.js para archivos .flv con fallback de conversión
 document.querySelectorAll('video[data-flv-src]').forEach(function(videoEl) {
@@ -620,7 +589,7 @@ document.querySelectorAll('video[data-flv-src]').forEach(function(videoEl) {
         var detailStr = JSON.stringify(errDetail || {});
         if (detailStr.includes('CodecUnsupported') || detailStr.includes('CODEC_UNSUPPORTED')) {
             player.destroy();
-            iniciarConversionFlv(videoEl, errEl, adjuntoId);
+            iniciarConversionVideo(videoEl, errEl, adjuntoId);
         } else if (errEl) {
             errEl.textContent = 'Error al reproducir: ' + errType + ' — ' + detailStr;
             errEl.style.display = 'block';
