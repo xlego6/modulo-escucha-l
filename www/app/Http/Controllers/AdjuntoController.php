@@ -10,6 +10,7 @@ use App\Models\RolModuloPermiso;
 use App\Services\AudioCompatibilidadService;
 use App\Services\TextExtractorService;
 use App\Services\TranscripcionDocService;
+use App\Services\VideoCompatibilidadService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
@@ -575,6 +576,7 @@ class AdjuntoController extends Controller
         if ($ubicacion && Storage::disk('public')->exists($ubicacion)) {
             Storage::disk('public')->delete($ubicacion);
         }
+        VideoCompatibilidadService::limpiar((int) $id);
 
         // Registrar traza
         TrazaActividad::create([
@@ -698,8 +700,8 @@ class AdjuntoController extends Controller
     }
 
     /**
-     * Iniciar conversión FLV → MP4 en background (ffmpeg).
-     * Retorna estado inmediatamente; el cliente hace polling.
+     * Iniciar en background la conversión a MP4 (H.264) de un video que el
+     * navegador no puede mostrar (FLV, HEVC, AVI...). El cliente hace polling.
      */
     public function iniciarConversionFlv($id)
     {
@@ -707,78 +709,59 @@ class AdjuntoController extends Controller
         if (!$this->puedeVerAdjunto($adjunto, Auth::user())) {
             return response()->json(['error' => 'Sin permiso'], 403);
         }
-
-        $mp4Path    = storage_path('app/flv_cache/' . $id . '.mp4');
-        $lockPath   = $mp4Path . '.lock';
-
-        if (file_exists($mp4Path)) {
-            return response()->json(['status' => 'ready', 'url' => route('adjuntos.flv_play', $id)]);
-        }
-        if (file_exists($lockPath)) {
-            return response()->json(['status' => 'converting']);
+        if (!$adjunto->es_video || !$adjunto->ubicacion || !Storage::disk('public')->exists($adjunto->ubicacion)) {
+            return response()->json(['error' => 'El video no existe'], 404);
         }
 
-        $rutaOriginal = Storage::disk('public')->path($adjunto->ubicacion);
-        $dir = dirname($mp4Path);
-        if (!file_exists($dir)) {
-            mkdir($dir, 0755, true);
-        }
-
-        touch($lockPath);
-
-        $ffmpeg  = trim(shell_exec('which ffmpeg 2>/dev/null') ?? '') ?: 'ffmpeg';
-        $logFile = $mp4Path . '.log';
-
-        // Conversión en background: al terminar exitosamente elimina el lock
-        $cmd = sprintf(
-            'nohup %s -i %s -c:v libx264 -preset fast -crf 23 -c:a aac -movflags +faststart %s -y > %s 2>&1 && rm -f %s &',
-            escapeshellcmd($ffmpeg),
-            escapeshellarg($rutaOriginal),
-            escapeshellarg($mp4Path),
-            escapeshellarg($logFile),
-            escapeshellarg($lockPath)
+        $estado = VideoCompatibilidadService::iniciar(
+            $adjunto->id_adjunto,
+            Storage::disk('public')->path($adjunto->ubicacion)
         );
-        exec($cmd);
 
-        return response()->json(['status' => 'converting']);
+        return response()->json(['status' => $estado]);
     }
 
     /**
-     * Consultar estado de la conversión FLV → MP4.
+     * Consultar estado de la conversión a MP4.
      */
     public function estadoConversionFlv($id)
     {
-        $mp4Path  = storage_path('app/flv_cache/' . $id . '.mp4');
-        $lockPath = $mp4Path . '.lock';
+        $adjunto = Adjunto::findOrFail($id);
+        if (!$this->puedeVerAdjunto($adjunto, Auth::user())) {
+            return response()->json(['error' => 'Sin permiso'], 403);
+        }
 
-        if (file_exists($mp4Path) && !file_exists($lockPath)) {
-            return response()->json(['status' => 'ready', 'url' => route('adjuntos.flv_play', $id)]);
-        }
-        if (file_exists($lockPath)) {
-            return response()->json(['status' => 'converting']);
-        }
-        return response()->json(['status' => 'pending']);
+        return response()->json([
+            'status'   => VideoCompatibilidadService::estado($adjunto->id_adjunto),
+            'progreso' => VideoCompatibilidadService::progreso($adjunto->id_adjunto, $adjunto->duracion),
+        ]);
     }
 
     /**
-     * Servir el MP4 convertido desde el cache FLV.
+     * Servir la copia MP4 convertida.
      */
     public function reproducirFlv($id)
     {
         $adjunto = Adjunto::findOrFail($id);
-        if (!$this->puedeVerAdjunto($adjunto, Auth::user())) {
+        $user = Auth::user();
+        if (!$this->puedeVerAdjunto($adjunto, $user)) {
             abort(403);
         }
-
-        $mp4Path = storage_path('app/flv_cache/' . $id . '.mp4');
-        if (!file_exists($mp4Path)) {
+        if (VideoCompatibilidadService::estado($adjunto->id_adjunto) !== 'ready') {
             abort(404, 'Video no convertido aún.');
         }
 
-        return response()->file($mp4Path, [
+        $headers = [
             'Content-Type'        => 'video/mp4',
             'Content-Disposition' => 'inline; filename="video.mp4"',
-        ]);
+        ];
+        // Igual que en ver(): el perfil Líder no debe conservar copia en caché
+        if ($user->id_nivel == 2) {
+            $headers['Cache-Control'] = 'no-store, no-cache, must-revalidate';
+            $headers['X-Content-Type-Options'] = 'nosniff';
+        }
+
+        return response()->file(VideoCompatibilidadService::rutaMp4($adjunto->id_adjunto), $headers);
     }
 
     /**

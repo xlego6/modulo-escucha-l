@@ -626,61 +626,7 @@ function renderizarPdfJs(pdfUrl) {
     });
 }
 
-// Iniciar conversión FLV → MP4 en el servidor y reproducir al terminar
-function iniciarConversionFlvYReproducir(videoEl, errEl, adjuntoId) {
-    var urlConvertir = '{{ route("adjuntos.flv_convertir", "") }}/' + adjuntoId;
-    var urlEstado    = '{{ route("adjuntos.flv_estado", "") }}/' + adjuntoId;
-    var urlPlay      = '{{ route("adjuntos.flv_play", "") }}/' + adjuntoId;
-
-    errEl.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i> Códec antiguo detectado. Convirtiendo video, espere...';
-    errEl.style.display = 'block';
-
-    $.ajax({
-        url: urlConvertir,
-        type: 'POST',
-        headers: { 'X-CSRF-TOKEN': '{{ csrf_token() }}' },
-        success: function(resp) {
-            if (resp.status === 'ready') {
-                reproducirMp4Convertido(videoEl, errEl, urlPlay);
-            } else {
-                pollEstadoFlv(videoEl, errEl, urlEstado, urlPlay);
-            }
-        },
-        error: function() {
-            errEl.textContent = 'Error al iniciar la conversión del video.';
-        }
-    });
-}
-
-function pollEstadoFlv(videoEl, errEl, urlEstado, urlPlay) {
-    var intentos = 0;
-    var maxIntentos = 120; // 10 minutos máximo (cada 5s)
-    var timer = setInterval(function() {
-        intentos++;
-        if (intentos > maxIntentos) {
-            clearInterval(timer);
-            errEl.textContent = 'La conversión tardó demasiado. Intente más tarde.';
-            return;
-        }
-        $.get(urlEstado, function(resp) {
-            if (resp.status === 'ready') {
-                clearInterval(timer);
-                reproducirMp4Convertido(videoEl, errEl, urlPlay);
-            }
-            // Si 'converting' o 'pending', sigue esperando
-        });
-    }, 5000);
-}
-
-function reproducirMp4Convertido(videoEl, errEl, urlPlay) {
-    errEl.style.display = 'none';
-    videoEl.src = urlPlay;
-    videoEl.type = 'video/mp4';
-    videoEl.load();
-    videoEl.play().catch(function() {
-        // El navegador puede bloquear autoplay; los controles ya están visibles
-    });
-}
+@include('adjuntos.partials.video-convertido-js')
 
 $(document).ready(function() {
     // URL de la marca de agua generada (puede ser null si GD no está disponible)
@@ -1196,10 +1142,11 @@ $(document).ready(function() {
                 `;
             } else {
                 contenido = `
-                    <video ${videoControls}>
+                    <video ${videoControls} id="visor-video">
                         <source src="${url}" type="${tipo}">
                         Su navegador no soporta la reproducción de video.
                     </video>
+                    <div id="visor-video-msg" style="display:none; color:#fff; background:#1a1a1a; padding:12px; text-align:center;"></div>
                 `;
             }
         } else {
@@ -1221,6 +1168,12 @@ $(document).ready(function() {
             const pdfUrl = window._pendingPdfUrl;
             window._pendingPdfUrl = null;
             renderizarPdfJs(pdfUrl);
+        }
+
+        // Video que el navegador no puede mostrar (p. ej. HEVC): usar copia convertida
+        const videoEl = document.getElementById('visor-video');
+        if (videoEl) {
+            vigilarVideoNoReproducible(videoEl, document.getElementById('visor-video-msg'), id);
         }
 
         // Inicializar flv.js si hay video FLV en el visor
@@ -1254,7 +1207,7 @@ $(document).ready(function() {
                     if (detailStr.includes('CodecUnsupported') || detailStr.includes('CODEC_UNSUPPORTED')) {
                         flvPlayer.destroy();
                         window._flvVisorPlayer = null;
-                        iniciarConversionFlvYReproducir(flvEl, flvErrEl, id);
+                        iniciarConversionVideo(flvEl, flvErrEl, id);
                     } else {
                         mostrarErrorFlv('Error al reproducir: ' + errType + ' — ' + detailStr);
                     }
